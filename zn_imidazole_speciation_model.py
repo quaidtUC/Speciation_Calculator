@@ -21,10 +21,11 @@ CONFIG: Dict = {
     "pKa_M_OH2": 9.12,
 
     # Hydrolyzed tetrakis cumulative constants (β, base-10 logs)
-    # Mode for β(MH^-1A4): choose "fixed" or "calibrate_parity"
-    "beta_MH1A4_mode": "calibrate_parity",   # "fixed" | "calibrate_parity"
-    "log_beta_MH1A4_fixed": 0.214,           # only used if mode == "fixed"
-    "log_beta_MH2A4": -10.615,               # keep as reported (Appleton cumulative)
+    # Mode for β(MH^-1A4): choose "fixed" (Table 2) or "calibrate_parity"
+    # Appleton & Sarkar (Table 2): logβ(MH^-1A4) = 0.157, logβ(MH^-2A4) = -10.615
+    "beta_MH1A4_mode": "fixed",              # "fixed" | "calibrate_parity"
+    "log_beta_MH1A4_fixed": 0.157,           # Table 2 value (literature default)
+    "log_beta_MH2A4": -10.615,               # Table 2 value (Appleton cumulative)
 
     # Parity calibration target (only used if beta_MH1A4_mode == "calibrate_parity"):
     # Sets logβ(MH^-1A4) so that w8/w5 = target_ratio at the specified pH.
