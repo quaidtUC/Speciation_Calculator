@@ -10,6 +10,8 @@ This project provides a Python script to compute pH‑dependent speciation of Zn
   - `python -m pip install -r requirements.txt`
 - Run:
   - `python zn_imidazole_speciation_model.py`
+- Ionic strength–adjusted run (Davies, 25 °C):
+  - `python run_with_ionic_strength_adjustment.py` (defaults: I_ref=0.16, I_new=0.12)
 - Outputs (default in `outputs/`):
   - `outputs/full_speciation_all_compositions.csv`
   - `outputs/prediction_summary_by_ratio.csv`
@@ -21,5 +23,10 @@ Edit `CONFIG` at the top of `zn_imidazole_speciation_model.py`:
 - Hydrolysis parity mode via `beta_MH1A4_mode` (`calibrate_parity` or `fixed`)
 - Kinetic constants `k_MA3_OH`, `k_MA4_OH`
 - Output location via `output_dir` and optional `output_prefix`
+
+### Ionic strength adjustment
+- Paper conditions: 0.16 M KNO3 at 25 °C (per Appleton & Sarkar).
+- To adjust constants to your system (e.g., 0.11–0.12 M), see `ionic_strength_adjust.py` (Davies) and run `run_with_ionic_strength_adjustment.py`.
+- This method approximates activity effects from charges; for high accuracy across wider I ranges, SIT/Pitzer parameters would be preferred if available.
 
 Refer to `zn_imidazole_speciation_model.md` for the script explanation and inline comments.
