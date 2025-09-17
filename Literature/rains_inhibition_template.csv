@@ -1,0 +1,9 @@
+# series,HCO3_mM,rate_rel,se_rel
+# Paste data from Rains et al. for a single mimic/condition as one series.
+# Use relative rate (e.g., v/v0) or absolute if consistent; the model fits both.
+# Example rows below (delete after pasting real data):
+seriesA,0,1.00,0.05
+seriesA,10,0.82,0.05
+seriesA,25,0.63,0.05
+seriesA,50,0.47,0.05
+seriesA,100,0.33,0.05

@@ -16,6 +16,27 @@ This project provides a Python script to compute pH‑dependent speciation of Zn
   - `outputs/full_speciation_all_compositions.csv`
   - `outputs/prediction_summary_by_ratio.csv`
 
+## Product inhibition (HCO3-)
+
+Two inhibition modes are supported in `zn_imidazole_speciation_model.py` (see `CONFIG`):
+- `inhibition_mode = "bulk_product"` with `kappa_HCO3_Minv` and `HCO3_M`:
+  - Applies Φ = 1/(1 + κ [HCO3-]) as a simple product inhibition factor.
+- `inhibition_mode = "feedback"` with `gamma_feedback`:
+  - Applies Φ = 1/(1 + γ k_raw), where `k_raw` is the intrinsic inner-sphere rate mix (pre-scale).
+  - This captures stronger inhibition as intrinsic activity increases (product accumulation near the site).
+
+Global factor `second_sphere_scale_S` multiplies the final predicted rate after Φ.
+
+### Fit inhibition to observed.xlsx
+
+If you have experimental rates (pH 9) in `Literature/observed.xlsx` (columns: `mim : zinc`, `weighted k`, `SE k`), you can fit the feedback parameter and scale:
+
+- Activate your environment and install deps from `requirements.txt`.
+- Run: `python fit_inhibition_from_observed.py`
+- Outputs:
+  - `outputs/fit_feedback.csv` overlay of observed vs predicted (best-fit γ and S)
+  - Console printout with best-fit parameters
+
 ## Configuration
 
 Edit `CONFIG` at the top of `zn_imidazole_speciation_model.py`:

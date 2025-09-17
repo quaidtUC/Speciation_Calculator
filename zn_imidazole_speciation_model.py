@@ -44,11 +44,16 @@ CONFIG: Dict = {
     "k_MA3_OH": 511.0,    # M^-1 s^-1  (from WFT)
     "k_MA4_OH": 1494.0,   # M^-1 s^-1  (from WFT)
 
-    # Optional global second-sphere scale (S) and simple product-inhibition factor Φ
-    # Φ = 1/(1 + kappa_HCO3 * HCO3_M), default 1 => no inhibition
+    # Optional global second-sphere scale (S) and product-inhibition
+    # Two modes are supported (see predicted_k):
+    #   - bulk_product: Φ = 1/(1 + kappa_HCO3 * HCO3_M)
+    #   - feedback:     Φ = 1/(1 + gamma_feedback * k_raw)
+    # Default is no inhibition when both kappa_HCO3 and gamma_feedback are 0.
     "second_sphere_scale_S": 1.0,         # 1.0 = no scaling
-    "kappa_HCO3_Minv": 0.0,               # inhibition strength (M^-1); set >0 to enable
-    "HCO3_M": 0.0,                        # estimated [HCO3-] (M); can be a rough constant
+    "kappa_HCO3_Minv": 0.0,               # inhibition strength (M^-1); used in bulk_product mode
+    "HCO3_M": 0.0,                        # estimated [HCO3-] (M) for bulk_product mode
+    "inhibition_mode": "bulk_product",    # "none" | "bulk_product" | "feedback"
+    "gamma_feedback": 0.0,                # feedback mode parameter (s / M)
 
     # ---- Output ----
     "output_dir": "outputs",              # write CSVs here (folder auto-created)
@@ -97,6 +102,8 @@ class Inputs:
     S: float
     kappa_HCO3: float
     HCO3_M: float
+    inhibition_mode: str
+    gamma_feedback: float
     tol: float
     max_iter: int
 
@@ -131,6 +138,8 @@ def build_inputs(cfg: Dict) -> Inputs:
     S = float(cfg["second_sphere_scale_S"])
     kappa = float(cfg["kappa_HCO3_Minv"])
     HCO3_M = float(cfg["HCO3_M"])
+    inhibition_mode = str(cfg.get("inhibition_mode", "bulk_product")).lower()
+    gamma_feedback = float(cfg.get("gamma_feedback", 0.0))
 
     tol = float(cfg["bisection_tol_abs"])
     max_iter = int(cfg["bisection_max_iter"])
@@ -138,7 +147,7 @@ def build_inputs(cfg: Dict) -> Inputs:
     return Inputs(pH, H, cfg["logK_stepwise"], beta_bind,
                   log_beta_MH1A4, log_beta_MH2A4, beta_MH1A4, beta_MH2A4,
                   pKa_LH, pKa_M_OH2, theta_OH,
-                  k_MA3_OH, k_MA4_OH, S, kappa, HCO3_M, tol, max_iter)
+                  k_MA3_OH, k_MA4_OH, S, kappa, HCO3_M, inhibition_mode, gamma_feedback, tol, max_iter)
 
 
 # ====================================
@@ -229,8 +238,20 @@ def predicted_k(f: np.ndarray, inp: Inputs) -> float:
     """
     f_MA3_OH = f[3] * inp.theta_OH
     f_MA4_OH = f[7]
+    # Compute k_raw using unit second-sphere scale so that any feedback inhibition
+    # depends only on intrinsic inner-sphere activity, not the global scale S.
     k_raw = inp.k_MA3_OH * f_MA3_OH + inp.k_MA4_OH * f_MA4_OH
-    Phi = 1.0 / (1.0 + inp.kappa_HCO3 * inp.HCO3_M) if (inp.kappa_HCO3 > 0 and inp.HCO3_M > 0) else 1.0
+
+    mode = inp.inhibition_mode
+    if mode == "none":
+        Phi = 1.0
+    elif mode == "bulk_product":
+        Phi = 1.0 / (1.0 + inp.kappa_HCO3 * inp.HCO3_M) if (inp.kappa_HCO3 > 0 and inp.HCO3_M > 0) else 1.0
+    elif mode == "feedback":
+        Phi = 1.0 / (1.0 + max(0.0, inp.gamma_feedback) * max(0.0, k_raw))
+    else:
+        raise ValueError("inhibition_mode must be 'none', 'bulk_product', or 'feedback'.")
+
     return inp.S * k_raw * Phi
 
 
