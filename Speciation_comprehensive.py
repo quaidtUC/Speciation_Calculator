@@ -82,7 +82,8 @@ CONFIG: Dict = {
     # ---- Aquation competition on tetrakis (microstate correction) ----
     "aquation": {
         "enable": True,
-        "L_ref_mM": 75.0        # anchor so alpha_aq(L_ref) ≈ 0.5 at Appleton pH 9 parity
+        "L_ref_mM": 75.0,       # anchor so alpha_aq(L_ref) ≈ 0.5 at Appleton pH 9 parity
+        "penalty_only": True,
     },
 
     # ---- Second-sphere general-base assist (one-point calibration) ----
@@ -104,6 +105,13 @@ CONFIG: Dict = {
         "exponent": 1.5,        # m in the logistic
         "Lc_mM": None,          # if None, solve from the calibration point
         "calibrate_at_ratio": 250
+    },
+
+    "right_tail_damping": {
+        "mode": "logistic_L",          # "none" | "logistic_L"
+        "Lc_mM": None,                  # if null, fit to points below
+        "m": 1.5,                       # exponent
+        "fit_points": [100, 175, 250],  # ratios used to fit Lc
     },
 
     # ---- Observed data (for overlays and calibrations) ----
@@ -179,6 +187,7 @@ class Inputs:
     # Aquation
     aquation_enable: bool
     L_ref_mM: float
+    aquation_penalty_only: bool
     # Second sphere
     ss_enable: bool
     KB: float
@@ -274,6 +283,7 @@ def build_inputs(cfg: Dict, KI_override: Optional[float] = None) -> Inputs:
     aq_cfg = cfg.get("aquation", {})
     aquation_enable = bool(aq_cfg.get("enable", True))
     L_ref_mM = float(aq_cfg.get("L_ref_mM", 75.0))
+    aquation_penalty_only = bool(aq_cfg.get("penalty_only", False))
 
     # Tail correction
     tail_cfg = cfg.get("tail_correction", {})
@@ -291,7 +301,7 @@ def build_inputs(cfg: Dict, KI_override: Optional[float] = None) -> Inputs:
                   pKa_LH, pKa_M_OH2, theta_OH,
                   k_MA3_OH, k_MA4_OH, S, kappa, HCO3_M, inhibition_mode, gamma_feedback, tol, max_iter,
                   KI, HCO3_bulk_M, t_obs_s, use_initial_rate_HCO3, CO2_sat_M, use_buffer_carbonate, buffer_total_M, buffer_pKa, carb_pK1, carb_pK2,
-                  aquation_enable, L_ref_mM,
+                  aquation_enable, L_ref_mM, aquation_penalty_only,
                   ss_enable, KB, sigma, ss_calib_ratio, ss_competes, ss_active_scaled, ss_on,
                   tail_mode, tail_exponent, tail_Lc_mM, tail_calib_ratio)
 
@@ -368,15 +378,24 @@ def solve_free_ligand(M_tot: float, L_tot: float, inp: Inputs) -> float:
 # =========================
 # Physics helpers (new)
 # =========================
-def aquation_alpha_ratio(L_free_mM: float, L_ref_mM: float) -> float:
-    """Return α_aq(L)/0.5 = [L_ref/(L_ref+L)] / 0.5."""
+def aquation_alpha_ratio(L_free_mM: float, L_ref_mM: float, penalty_only: bool = False) -> float:
+    """Relative aquation factor; penalty-only clips enhancement above 1."""
     if L_ref_mM <= 0:
         return 1.0
-    alpha = L_ref_mM / (L_ref_mM + max(L_free_mM, 1e-18))
-    return alpha / 0.5
+    rel = (L_ref_mM / (L_ref_mM + max(L_free_mM, 1e-18))) / 0.5
+    if penalty_only:
+        return min(1.0, rel)
+    return rel
 
 
 def tail_factor_logistic_L(L_free_mM: float, Lc_mM: Optional[float], exponent: float) -> float:
+    if Lc_mM is None or Lc_mM <= 0:
+        return 1.0
+    x = (max(L_free_mM, 0.0) / Lc_mM)**max(exponent, 1e-6)
+    return 1.0 / (1.0 + x)
+
+
+def damping_logistic_L(L_free_mM: float, Lc_mM: Optional[float], exponent: float) -> float:
     if Lc_mM is None or Lc_mM <= 0:
         return 1.0
     x = (max(L_free_mM, 0.0) / Lc_mM)**max(exponent, 1e-6)
@@ -405,7 +424,7 @@ def compute_rows(cfg: Dict, KI_value: float) -> Tuple[pd.DataFrame, pd.DataFrame
             f3_oh = f[3] * inp.theta_OH
             f4_raw = f[7]
             L_free_mM = L_free * 1e3
-            alpha_ratio = aquation_alpha_ratio(L_free_mM, inp.L_ref_mM) if inp.aquation_enable else 1.0
+            alpha_ratio = aquation_alpha_ratio(L_free_mM, inp.L_ref_mM, inp.aquation_penalty_only) if inp.aquation_enable else 1.0
             f4_eff = f4_raw * alpha_ratio
 
             f_active = f3_oh + f4_eff
@@ -484,16 +503,75 @@ def compute_rows(cfg: Dict, KI_value: float) -> Tuple[pd.DataFrame, pd.DataFrame
     return full, summary, inp
 
 
-def calibrate_sigma_and_tail(summary: pd.DataFrame, cfg: Dict, inp: Inputs) -> Tuple[pd.DataFrame, float]:
-    """Pass Stage 3 straight through as the final prediction (no assists or tail)."""
+def calibrate_sigma_and_tail(summary: pd.DataFrame, cfg: Dict, inp: Inputs) -> Tuple[pd.DataFrame, Dict[str, float]]:
+    """Apply optional damping to the tetrakis channel; return summary and info."""
     summary = summary.copy()
     summary["sigma_used"] = 0.0
-    summary["k_with_assist_no_tail"] = summary["k_inhib_with_aq_base"]
-    summary["tail_factor"] = 1.0
-    summary["tail_Lc_mM_used"] = 0.0
-    summary["tail_exponent_used"] = 0.0
-    summary["k_final"] = summary["k_inhib_with_aq_base"]
-    return summary, 0.0
+    summary["k_with_assist_no_tail"] = summary.get("k_inhib_with_aq_base", summary["k_inhib_with_aq_base"])  # passthrough
+
+    damping_cfg = cfg.get("right_tail_damping", {})
+    mode = str(damping_cfg.get("mode", "none")).lower()
+    exponent = float(damping_cfg.get("m", 1.5))
+    Lc_cfg = damping_cfg.get("Lc_mM", None)
+    fit_points = [float(x) for x in damping_cfg.get("fit_points", [])]
+    obs_map = cfg.get("observed_k", {})
+    Lc_used: Optional[float]
+
+    k3 = inp.k_MA3_OH * summary["f3_oh"].values
+    k4 = inp.k_MA4_OH * summary["f4_eff"].values
+    denom = summary["denom_with_aq"].replace(0.0, np.nan).values
+    L_vals = summary["L_free_mM"].values
+    ratios = summary["L:Zn"].values
+
+    def predict_with_Lc(Lc: Optional[float]) -> np.ndarray:
+        factors = np.array([damping_logistic_L(L, Lc, exponent) for L in L_vals])
+        return (k3 + k4 * factors) / denom
+
+    if mode == "logistic_l":
+        if Lc_cfg is None and fit_points:
+            def sse(Lc_trial: float) -> float:
+                preds = predict_with_Lc(Lc_trial)
+                pred_map = dict(zip(ratios, preds))
+                err = 0.0
+                for r in fit_points:
+                    if r in obs_map and r in pred_map and np.isfinite(pred_map[r]):
+                        d = obs_map[r] - pred_map[r]
+                        err += d * d
+                return err if np.isfinite(err) else 1e30
+
+            a, b = 20.0, 300.0
+            phi = (1 + 5**0.5) / 2
+            c = b - (b - a) / phi
+            d = a + (b - a) / phi
+            fc = sse(c)
+            fd = sse(d)
+            for _ in range(80):
+                if fc < fd:
+                    b, d, fd = d, c, fc
+                    c = b - (b - a) / phi
+                    fc = sse(c)
+                else:
+                    a, c, fc = c, d, fd
+                    d = a + (b - a) / phi
+                    fd = sse(d)
+            Lc_used = (a + b) / 2.0
+        else:
+            Lc_used = None if Lc_cfg is None else float(Lc_cfg)
+        factors = np.array([damping_logistic_L(L, Lc_used, exponent) for L in L_vals])
+    else:
+        Lc_used = None if Lc_cfg is None else float(Lc_cfg)
+        factors = np.ones_like(L_vals)
+
+    summary["damping_factor"] = factors
+    summary["tail_factor"] = factors
+    summary["tail_Lc_mM_used"] = 0.0 if Lc_used is None else float(Lc_used)
+    summary["tail_exponent_used"] = exponent
+
+    # Final prediction with damping applied only to tetrakis component
+    summary["k_final"] = (k3 + k4 * factors) / denom
+
+    info = {"sigma_used": 0.0, "Lc_mM": Lc_used, "mode": mode}
+    return summary, info
 
 
 def fit_KI_from_points(cfg: Dict) -> float:
@@ -508,7 +586,11 @@ def fit_KI_from_points(cfg: Dict) -> float:
     def sse(KI_trial: float) -> float:
         _, summary, inp = compute_rows(cfg, KI_trial)
         # Calibrate sigma at apex *for this KI*
-        summary2, _ = calibrate_sigma_and_tail(summary, cfg | {"tail_correction": {"mode":"none"}}, inp)
+        summary2, _ = calibrate_sigma_and_tail(
+            summary,
+            cfg | {"right_tail_damping": {"mode": "none"}},
+            inp,
+        )
         # Compare the no-tail assisted curve to observations on the fit points
         pred_map = dict(zip(summary2["L:Zn"].values, summary2["k_with_assist_no_tail"].values))
         s = 0.0
@@ -557,19 +639,28 @@ def plot_overlays(summary: pd.DataFrame, cfg: Dict, out_dir: Path) -> List[Path]
     yerr = np.array([se.get(float(r), np.nan) for r in x])
 
     for fname, title, y_pred in stages:
-        plt.figure(figsize=(7.8, 4.6))
-        plt.errorbar(x, y_obs, yerr=yerr, fmt="o", ms=6, capsize=3, label="Observed (±SE)", zorder=5)
-        plt.plot(x, y_pred, label=title, linewidth=2.4)
-        plt.xscale("log")
-        plt.xlabel("Ligand : Zn ratio")
-        plt.ylabel("Second-order rate constant  k  (M$^{-1}$ s$^{-1}$)")
-        plt.title(title)
-        plt.grid(True, which="both", alpha=0.25)
-        plt.legend()
-        plt.tight_layout()
+        fig, ax = plt.subplots(figsize=(7.8, 4.6))
+        ax.errorbar(x, y_obs, yerr=yerr, fmt="o", ms=6, capsize=3, label="Observed (±SE)", zorder=5)
+        ax.plot(x, y_pred, label=title, linewidth=2.4)
+        ax.set_xscale("log")
+        ax.set_xlabel("Ligand : Zn ratio")
+        ax.set_ylabel("Second-order rate constant  k  (M$^{-1}$ s$^{-1}$)")
+        ax.set_title(title)
+        ax.grid(True, which="both", alpha=0.25)
+
+        if fname == "overlay_stage3_inhib_with_aq.png":
+            ax2 = ax.twinx()
+            ax2.plot(x, summary["L_free_mM"].values, color="tab:gray", linestyle="--", marker="s", label="Free [L] (mM)")
+            ax2.set_ylabel("Free ligand  [L]_free  (mM)")
+            ax2.legend(loc="upper right")
+            ax.legend(loc="upper left")
+        else:
+            ax.legend()
+
+        fig.tight_layout()
         path = out_dir / fname
-        plt.savefig(path, dpi=300)
-        plt.close()
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
         files.append(path)
     return files
 
@@ -588,7 +679,7 @@ if __name__ == "__main__":
     # Compute rows and summary with the chosen KI
     full, summary, inp = compute_rows(CONFIG, KI_used)
     # Calibrate σ (and tail) and build final predictions
-    summary, sigma_used = calibrate_sigma_and_tail(summary, CONFIG, inp)
+    summary, tail_info = calibrate_sigma_and_tail(summary, CONFIG, inp)
 
     # Write CSV outputs
     full_path = out_dir / f"{CONFIG.get('output_prefix','')}full_speciation_all_compositions.csv"
@@ -634,7 +725,11 @@ if __name__ == "__main__":
         )
 
     print(f"Aquation enable = {inp.aquation_enable},  L_ref_mM = {inp.L_ref_mM:.1f}")  # noqa
+    sigma_used = float(tail_info.get("sigma_used", 0.0))
     print(f"Second-sphere enable = {inp.ss_enable}, KB = {inp.KB:.1f} M^-1, sigma = {sigma_used:.3f}")  # noqa
+    Lc_used = tail_info.get("Lc_mM", None)
+    if Lc_used is not None:
+        print(f"Right-tail damping Lc ≈ {Lc_used:.1f} mM (mode: {tail_info.get('mode', 'logistic_L')})")
     print("\n=== FILES WRITTEN ===")  # noqa
     print("Full table :", full_path)  # noqa
     print("Summary    :", summary_path)  # noqa
